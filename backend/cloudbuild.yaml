@@ -7,8 +7,6 @@ steps:
     dir: backend
     args:
       - build
-      - --provenance=false
-      - --sbom=false
       - -t
       - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_IMAGE}:$COMMIT_SHA
       - -t
