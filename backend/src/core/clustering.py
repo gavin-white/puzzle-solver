@@ -46,7 +46,7 @@ def _get_model_and_transform():
         from torchvision import models, transforms
 
         weights = models.MobileNet_V2_Weights.IMAGENET1K_V1
-        base = models.mobilenet_v2(weights=weights)
+        base = models.mobilenet_v2(weights=weights, progress=False)
 
         base.classifier = torch.nn.Identity()
         base.eval()

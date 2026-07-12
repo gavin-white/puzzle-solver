@@ -44,11 +44,17 @@ UI runs at `http://localhost:5173`.
 
 ### Both at once
 
-From the repo root:
+From the repo root (requires Docker):
 
 ```bash
 ./dev.sh
 ```
+
+`dev.sh` runs the backend in Docker using the same image as Cloud Run, catching
+dev/prod inconsistencies early. `backend/src` is mounted into the container with
+`--reload`, so code changes apply without rebuilding; the image is only rebuilt
+(from cache) on dependency or Dockerfile changes. The venv steps above remain
+useful for running the backend directly, the CLI, or IDE debugging.
 
 ## Environment variables
 
