@@ -1,8 +1,10 @@
 # Build and deploy the API to Cloud Run.
-# Trigger settings: source directory = backend, config file = cloudbuild.yaml
+# Trigger settings: config file = backend/cloudbuild.yaml, included files = backend/**
+# The build runs from the repo root; `dir: backend` scopes the docker build context.
 
 steps:
   - name: gcr.io/cloud-builders/docker
+    dir: backend
     args:
       - build
       - --provenance=false
