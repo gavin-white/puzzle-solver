@@ -1,0 +1,44 @@
+# Build and deploy the API to Cloud Run.
+# Trigger settings: source directory = backend, config file = cloudbuild.yaml
+
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - build
+      - --provenance=false
+      - --sbom=false
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_IMAGE}:$COMMIT_SHA
+      - -t
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_IMAGE}:latest
+      - .
+
+  - name: gcr.io/cloud-builders/docker
+    args:
+      - push
+      - --all-tags
+      - ${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_IMAGE}
+
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPOSITORY}/${_IMAGE}:$COMMIT_SHA
+      - --region=${_REGION}
+      - --platform=managed
+      - --allow-unauthenticated
+      - --memory=2Gi
+      - --cpu=2
+      - --timeout=300
+      - --max-instances=3
+
+substitutions:
+  _REGION: us-central1
+  _REPOSITORY: puzzle-solver
+  _IMAGE: api
+  _SERVICE: puzzle-solver
+
+options:
+  logging: CLOUD_LOGGING_ONLY
