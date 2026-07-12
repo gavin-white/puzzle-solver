@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import json
-import logging
 import time
 import numpy as np
 import cv2
 
-logger = logging.getLogger(__name__)
 from fastapi import File, Form, UploadFile
 from pydantic import ValidationError as PydanticValidationError
 from typing import Optional
@@ -35,6 +33,7 @@ from src.core.image_processing import process_bounding_boxes_to_triangles
 from src.core.clustering import cluster_triangles
 from src.core.utils import image_to_base64
 from src.core.solve import solve_puzzle, get_puzzle_hint, get_puzzle_info
+from src.core.timing import collected_steps, step
 from src.core.triangle_matching import (
     decode_base64_image,
     match_cluster_representatives,
@@ -140,28 +139,17 @@ async def detect_pieces_endpoint(image: UploadFile = File(...)) -> DetectRespons
         BadRequestError: If the file is not a valid image or detection does not
             yield exactly nine pieces.
     """
-    start_total = time.time()
+    with step("image_read_decode"):
+        img_bgr = await _read_upload_image(image)
 
-    # Read image
-    t0 = time.time()
-    img_bgr = await _read_upload_image(image)
-    timing_read = time.time() - t0
-
-    t0 = time.time()
-    boxes_data = detect_pieces(
-        img_bgr,
-        debug=settings.debug_detection,
-    )
-    timing_detect = time.time() - t0
+    with step("detect"):
+        boxes_data = detect_pieces(
+            img_bgr,
+            debug=settings.debug_detection,
+        )
 
     if len(boxes_data) != 9:
         raise BadRequestError(f"Expected 9 pieces, found {len(boxes_data)}")
-
-    timing_total = time.time() - start_total
-    logger.info(
-        "/api/detect - Read: %.3fs, Detect: %.3fs, Total: %.3fs",
-        timing_read, timing_detect, timing_total,
-    )
 
     # Convert to API format
     bounding_boxes = []
@@ -200,68 +188,62 @@ async def submit_bounding_boxes_endpoint(
         BadRequestError: For invalid image data or unexpected piece/triangle counts.
         ValidationError: If form fields are missing or malformed.
     """
-    start_total = time.time()
-    timing = {}
+    t0 = time.perf_counter()
 
-    # Read image
-    t0 = time.time()
-    img_bgr = await _read_upload_image(image)
-    timing["image_read_decode"] = time.time() - t0
+    with step("image_read_decode"):
+        img_bgr = await _read_upload_image(image)
 
-    # Parse bounding boxes
-    t0 = time.time()
-    if indexedBoundingBoxes:
-        boxes_dict = _parse_json_field(indexedBoundingBoxes, "indexedBoundingBoxes")
-        if not isinstance(boxes_dict, dict):
-            raise ValidationError("indexedBoundingBoxes must be a dictionary")
+    with step("parse_bboxes"):
+        if indexedBoundingBoxes:
+            boxes_dict = _parse_json_field(indexedBoundingBoxes, "indexedBoundingBoxes")
+            if not isinstance(boxes_dict, dict):
+                raise ValidationError("indexedBoundingBoxes must be a dictionary")
 
-        expected_indices = set(str(i) for i in range(9))
-        received_indices = set(boxes_dict.keys())
-        if received_indices != expected_indices:
-            raise ValidationError(
-                f"Expected piece indices {expected_indices}, got {received_indices}"
-            )
-
-        indexed_boxes = {}
-        for piece_idx_str in sorted(boxes_dict.keys(), key=int):
-            try:
-                indexed_boxes[piece_idx_str] = BoundingBox(**boxes_dict[piece_idx_str])
-            except PydanticValidationError as exc:
+            expected_indices = set(str(i) for i in range(9))
+            received_indices = set(boxes_dict.keys())
+            if received_indices != expected_indices:
                 raise ValidationError(
-                    f"Invalid bounding box for piece {piece_idx_str}"
-                ) from exc
+                    f"Expected piece indices {expected_indices}, got {received_indices}"
+                )
 
-        piece_indices = sorted(indexed_boxes.keys(), key=int)
-        bounding_boxes_api = [indexed_boxes[idx] for idx in piece_indices]
+            indexed_boxes = {}
+            for piece_idx_str in sorted(boxes_dict.keys(), key=int):
+                try:
+                    indexed_boxes[piece_idx_str] = BoundingBox(**boxes_dict[piece_idx_str])
+                except PydanticValidationError as exc:
+                    raise ValidationError(
+                        f"Invalid bounding box for piece {piece_idx_str}"
+                    ) from exc
 
-    elif boundingBoxes:
-        boxes_data = _parse_json_field(boundingBoxes, "boundingBoxes")
-        if not isinstance(boxes_data, list):
-            raise ValidationError("boundingBoxes must be a list")
-        try:
-            bounding_boxes_api = [BoundingBox(**box) for box in boxes_data]
-        except PydanticValidationError as exc:
-            raise ValidationError("Invalid boundingBoxes payload") from exc
+            piece_indices = sorted(indexed_boxes.keys(), key=int)
+            bounding_boxes_api = [indexed_boxes[idx] for idx in piece_indices]
 
-        box_with_centroids = []
-        for i, box in enumerate(bounding_boxes_api):
-            cx = (
-                box.topLeft.x + box.topRight.x + box.bottomRight.x + box.bottomLeft.x
-            ) / 4.0
-            cy = (
-                box.topLeft.y + box.topRight.y + box.bottomRight.y + box.bottomLeft.y
-            ) / 4.0
-            box_with_centroids.append((i, box, cx, cy))
+        elif boundingBoxes:
+            boxes_data = _parse_json_field(boundingBoxes, "boundingBoxes")
+            if not isinstance(boxes_data, list):
+                raise ValidationError("boundingBoxes must be a list")
+            try:
+                bounding_boxes_api = [BoundingBox(**box) for box in boxes_data]
+            except PydanticValidationError as exc:
+                raise ValidationError("Invalid boundingBoxes payload") from exc
 
-        box_with_centroids.sort(key=lambda x: (x[3], x[2]))
-        bounding_boxes_api = [box for _, box, _, _ in box_with_centroids]
-        piece_indices = [str(i) for i in range(9)]
-    else:
-        raise ValidationError(
-            "Must provide either indexedBoundingBoxes or boundingBoxes"
-        )
+            box_with_centroids = []
+            for i, box in enumerate(bounding_boxes_api):
+                cx = (
+                    box.topLeft.x + box.topRight.x + box.bottomRight.x + box.bottomLeft.x
+                ) / 4.0
+                cy = (
+                    box.topLeft.y + box.topRight.y + box.bottomRight.y + box.bottomLeft.y
+                ) / 4.0
+                box_with_centroids.append((i, box, cx, cy))
 
-    timing["parse_bboxes"] = time.time() - t0
+            box_with_centroids.sort(key=lambda x: (x[3], x[2]))
+            bounding_boxes_api = [box for _, box, _, _ in box_with_centroids]
+            piece_indices = [str(i) for i in range(9)]
+        else:
+            raise ValidationError(
+                "Must provide either indexedBoundingBoxes or boundingBoxes"
+            )
 
     if len(bounding_boxes_api) != 9:
         raise ValidationError(
@@ -284,12 +266,10 @@ async def submit_bounding_boxes_endpoint(
             )
         )
 
-    # Process to pieces and triangles
-    t0 = time.time()
-    pieces, triangles, tri_masks = process_bounding_boxes_to_triangles(
-        img_bgr, bounding_boxes_core
-    )
-    timing["warp_and_split"] = time.time() - t0
+    with step("warp_and_split"):
+        pieces, triangles, tri_masks = process_bounding_boxes_to_triangles(
+            img_bgr, bounding_boxes_core
+        )
 
     # Build pieceTriangles mapping
     piece_triangles = {}
@@ -309,20 +289,17 @@ async def submit_bounding_boxes_endpoint(
     if len(triangles) != 36:
         raise BadRequestError(f"Expected 36 triangles, got {len(triangles)}")
 
-    # Cluster triangles by similarity
-    t0 = time.time()
-    clusters = cluster_triangles(
-        triangles, tri_masks, k=8, debug=settings.debug_clustering,
-    )
-    timing["clustering"] = time.time() - t0
+    with step("clustering"):
+        clusters = cluster_triangles(
+            triangles, tri_masks, k=8, debug=settings.debug_clustering,
+        )
 
-    # Convert to base64
-    t0 = time.time()
-    triangles_base64 = [image_to_base64(tri) for tri in triangles]
-    pieces_base64 = [image_to_base64(piece) for piece in pieces]
-    timing["base64_encode"] = time.time() - t0
+    with step("base64_encode"):
+        triangles_base64 = [image_to_base64(tri) for tri in triangles]
+        pieces_base64 = [image_to_base64(piece) for piece in pieces]
 
-    timing["total"] = time.time() - start_total
+    timing = collected_steps()
+    timing["total"] = time.perf_counter() - t0
 
     return SubmitResponse(
         success=True,
@@ -351,14 +328,15 @@ async def get_puzzle_info_endpoint(request: PuzzleState) -> PuzzleInfoResponse:
     """
     pieces, matches_int, current_placements = _parse_puzzle_state(request)
 
-    (
-        solutions,
-        best_solution,
-        difficulty,
-        num_valid_quads,
-        num_solutions,
-        num_unique_solutions,
-    ) = get_puzzle_info(pieces, matches_int, current_placements)
+    with step("info"):
+        (
+            solutions,
+            best_solution,
+            difficulty,
+            num_valid_quads,
+            num_solutions,
+            num_unique_solutions,
+        ) = get_puzzle_info(pieces, matches_int, current_placements)
 
     solutions_api = [
         Solution(positions=positions, rotations=rotations)
@@ -394,7 +372,8 @@ async def get_puzzle_hint_endpoint(request: PuzzleState) -> HintResponse:
     """
     pieces, matches_int, current_placements = _parse_puzzle_state(request)
 
-    position, piece = get_puzzle_hint(pieces, matches_int, current_placements)
+    with step("hint"):
+        position, piece = get_puzzle_hint(pieces, matches_int, current_placements)
 
     return HintResponse(piece=piece.piece_id, position=position, rotation=piece.rotation)
 
@@ -414,7 +393,10 @@ async def solve_puzzle_endpoint(request: PuzzleState) -> SolveResponse:
     """
     pieces, matches_int, current_placements = _parse_puzzle_state(request)
 
-    all_solutions, best_solution = solve_puzzle(pieces, matches_int, current_placements)
+    with step("solve"):
+        all_solutions, best_solution = solve_puzzle(
+            pieces, matches_int, current_placements
+        )
 
     solutions_api = [
         Solution(positions=positions, rotations=rotations)
@@ -440,8 +422,6 @@ async def match_triangles_endpoint(
         ValidationError: If lengths mismatch or cluster count is not an even >= 2.
         BadRequestError: If an image fails base64 decoding.
     """
-    start = time.time()
-
     n = len(request.images)
     if n != len(request.clusterIds):
         raise ValidationError(
@@ -452,15 +432,18 @@ async def match_triangles_endpoint(
             f"Expected an even number of images (>= 2), got {n}"
         )
 
-    try:
-        bgr_images = [decode_base64_image(img) for img in request.images]
-    except (ValueError, TypeError, cv2.error) as exc:
-        raise BadRequestError(f"Failed to decode image: {exc}") from exc
+    with step("decode"):
+        try:
+            bgr_images = [decode_base64_image(img) for img in request.images]
+        except (ValueError, TypeError, cv2.error) as exc:
+            raise BadRequestError(f"Failed to decode image: {exc}") from exc
 
-    pairs = match_cluster_representatives(bgr_images, debug=settings.debug_clustering)
+    with step("match"):
+        pairs = match_cluster_representatives(
+            bgr_images, debug=settings.debug_clustering
+        )
 
     cluster_ids = request.clusterIds
-    half = n // 2
     tops: list[int] = []
     bots: list[int] = []
     for i, j in pairs:
@@ -468,8 +451,5 @@ async def match_triangles_endpoint(
         bots.append(cluster_ids[j])
 
     matching_order = tops + bots
-
-    elapsed = time.time() - start
-    logger.info("/api/match-triangles - %d clusters, %.3fs", n, elapsed)
 
     return MatchTrianglesResponse(matchingOrder=matching_order)
