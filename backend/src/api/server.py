@@ -2,6 +2,7 @@
 
 import json
 import logging
+import time
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -18,23 +19,30 @@ from src.api.routes import (
 )
 from src.api.exceptions import APIError
 from src.core.errors import NoSolutionError, PuzzleSolvedError, ValidationError
+from src.core.timing import collected_steps, request_id_var, start_request
 
 app = FastAPI()
 settings = get_settings()
 
+_QUIET_PATHS = frozenset({"/", "/health", "/ready"})
+
 
 class JsonFormatter(logging.Formatter):
-    """Small JSON formatter for API logs with optional request ids."""
+    """JSON formatter for Cloud Logging with request id and structured fields."""
 
     def format(self, record: logging.LogRecord) -> str:
         payload = {
+            "severity": record.levelname,
             "level": record.levelname,
             "logger": record.name,
             "message": record.getMessage(),
         }
-        request_id = getattr(record, "request_id", None)
+        request_id = request_id_var.get() or getattr(record, "request_id", None)
         if request_id:
             payload["requestId"] = request_id
+        fields = getattr(record, "fields", None)
+        if isinstance(fields, dict) and fields:
+            payload["fields"] = fields
         if record.exc_info:
             payload["excInfo"] = self.formatException(record.exc_info)
         return json.dumps(payload)
@@ -79,8 +87,10 @@ async def generic_error_handler(request: Request, exc: Exception):
     Returns:
         ``JSONResponse`` with status 500 and a generic error message.
     """
-    request_id = getattr(request.state, "request_id", str(uuid4()))
-    logger.exception("Unhandled request error", extra={"request_id": request_id})
+    request_id = request_id_var.get() or getattr(
+        request.state, "request_id", str(uuid4())
+    )
+    logger.exception("Unhandled request error")
     detail = (
         f"Internal server error: {exc}"
         if settings.debug_errors or settings.environment != "production"
@@ -94,13 +104,42 @@ async def generic_error_handler(request: Request, exc: Exception):
 
 
 @app.middleware("http")
-async def add_request_id(request: Request, call_next):
-    """Attach a request id to every response for log correlation."""
+async def log_requests(request: Request, call_next):
+    """Attach a request id and emit one structured timing log per request."""
     request_id = request.headers.get("X-Request-ID", str(uuid4()))
     request.state.request_id = request_id
+
+    if request.url.path in _QUIET_PATHS:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
+
+    start_request(request_id)
+    t0 = time.perf_counter()
     response = await call_next(request)
+    duration_ms = round((time.perf_counter() - t0) * 1000)
+
+    timing = collected_steps()
+    fields = {
+        "method": request.method,
+        "path": request.url.path,
+        "status": response.status_code,
+        "durationMs": duration_ms,
+    }
+    if timing:
+        fields["timing"] = timing
+
+    logger.info(
+        "%s %s %s %sms",
+        request.method,
+        request.url.path,
+        response.status_code,
+        duration_ms,
+        extra={"fields": fields},
+    )
     response.headers["X-Request-ID"] = request_id
     return response
+
 
 app.add_middleware(
     CORSMiddleware,

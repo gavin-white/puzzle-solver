@@ -60,6 +60,7 @@ From the repo root:
 | `VITE_USE_MOCK_API` | Frontend | Set to `true` to run UI without the backend |
 | `CORS_ORIGINS` | Backend (`.env` or Cloud Run) | Allowed frontend origins, comma-separated |
 | `ENVIRONMENT` | Backend | `development` or `production` (controls error detail) |
+| `LOG_LEVEL` | Backend (`.env` or Cloud Run) | Log verbosity (`INFO`, `DEBUG`, …) |
 | `DEBUG_DETECTION` | Backend | Save debug images during piece detection |
 | `DEBUG_CLUSTERING` | Backend | Save debug images during clustering |
 
@@ -110,6 +111,8 @@ gcloud run deploy puzzle-solver-api \
 The Dockerfile listens on Cloud Run's `PORT` and uses CPU-only PyTorch.
 
 After Netlify is live, update `CORS_ORIGINS` on Cloud Run to match your frontend URL.
+
+**Logs:** Cloud Run → your service → **Logs** (or Cloud Logging Log Explorer). Each API request emits one JSON line with `fields.durationMs` and a `fields.timing` step breakdown. Useful filters: `jsonPayload.fields.path="/api/submit"` or sort by `jsonPayload.fields.durationMs`.
 
 ## API endpoints
 

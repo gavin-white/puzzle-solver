@@ -21,6 +21,7 @@ import cv2
 import numpy as np
 
 from .debug import DebugLogger, PipelineTimer
+from .timing import step
 
 
 MAX_MEDOID_ITERS = 20
@@ -40,28 +41,29 @@ def _get_model_and_transform():
     if _model is not None:
         return _model, _transform
 
-    import torch
-    from torchvision import models, transforms
+    with step("model_load"):
+        import torch
+        from torchvision import models, transforms
 
-    weights = models.MobileNet_V2_Weights.IMAGENET1K_V1
-    base = models.mobilenet_v2(weights=weights)
+        weights = models.MobileNet_V2_Weights.IMAGENET1K_V1
+        base = models.mobilenet_v2(weights=weights)
 
-    base.classifier = torch.nn.Identity()
-    base.eval()
-    for p in base.parameters():
-        p.requires_grad_(False)
+        base.classifier = torch.nn.Identity()
+        base.eval()
+        for p in base.parameters():
+            p.requires_grad_(False)
 
-    _model = base
+        _model = base
 
-    _transform = transforms.Compose([
-        transforms.ToPILImage(),
-        transforms.Resize((224, 224)),
-        transforms.ToTensor(),
-        transforms.Normalize(
-            mean=[0.485, 0.456, 0.406],
-            std=[0.229, 0.224, 0.225],
-        ),
-    ])
+        _transform = transforms.Compose([
+            transforms.ToPILImage(),
+            transforms.Resize((224, 224)),
+            transforms.ToTensor(),
+            transforms.Normalize(
+                mean=[0.485, 0.456, 0.406],
+                std=[0.229, 0.224, 0.225],
+            ),
+        ])
 
     return _model, _transform
 
